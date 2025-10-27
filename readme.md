@@ -1,5 +1,10 @@
-RPiRC スクリプト (日本語説明)
+RPiRC スクリプト (日本語)
 ===========================
+
+<a name="japanese"></a>
+
+[Jump to English / 英語版へジャンプ](#english)
+
 
 このリポジトリには、Raspberry Pi 上で H ブリッジ経由で左右のモーターを制御するための
 Python スクリプトが含まれています。各スクリプトは入力の取り扱いや制御ループが異なり、
@@ -182,5 +187,187 @@ python3 test3.py
 ```sh
 python3 webcars.py
 # ブラウザで http://<RPI_IP>:5000/ を開く
+```
+
+---
+
+
+<a name="english"></a>
+
+[日本語へ戻る / Back to Japanese](#japanese)
+
+# English
+
+RPiRC Scripts (English)
+=======================
+
+This repository contains Python scripts to control left and right DC motors on a Raspberry Pi using H-bridge driver ICs. Each script differs in how it handles input and the control loop, enabling behaviors such as "short pulse while a key is pressed", "ramp-up (slew) to target", "hold constant speed while pressed", and "control via Web UI".
+
+Table of Contents
+-----------------
+
+- Hardware (required parts)
+- Software (requirements)
+- Wiring
+- Overview of each script (comparison)
+- Quick start
+- Notes and cautions
+
+Hardware (required parts)
+-------------------------
+
+- Raspberry Pi board (3B/3B+ or 4)
+- microSD card with Raspberry Pi OS
+- TA7219P (or TA7291P-family) x2 (one per motor)
+- DC motors x2 (spec depending on your power/drivers)
+- Power supplies:
+	- Stable 5V/3A+ for the Raspberry Pi
+	- Separate motor power supply (e.g., AA battery pack or 6–12V supply recommended)
+		- Note: Do not power motors directly from the Pi's 5V in non-experimental setups (risk of voltage drop and Pi resets)
+- Resistors 3kΩ–10kΩ x2 (connect Vref → VS on each IC, recommended)
+- Bypass capacitors (recommended):
+	- 0.1µF ceramic x2 (near each IC VCC)
+	- 100–470µF electrolytic x1 (motor supply stabilization)
+- Breadboard/PCB, jumper wires
+- Optional: motor noise suppression caps (0.047–0.1µF), fuses/switches, heatsinks
+
+Software (requirements)
+-----------------------
+
+- Raspberry Pi OS (or an environment that supports `RPi.GPIO` and `vcgencmd`)
+- Python 3.8/3.9+ (system Python on Pi assumed)
+- Python packages:
+	- `RPi.GPIO` (GPIO control)
+	- `flask` (for `webcars.py` web server)
+	- `flask-socketio` (WebSocket command exchange)
+	- `eventlet` (recommended async worker for `flask-socketio`)
+
+Install example:
+
+```sh
+pip install RPi.GPIO flask flask-socketio eventlet
+```
+
+Wiring
+------
+
+All scripts use BCM pin numbering. Below is a basic wiring example for a Raspberry Pi 3B/3B+ with a TA7219P (TA7291P-family) for each side.
+
+Raspberry Pi side (BCM / physical pins)
+
+- 5V (physical pin 2 or 4) → VCC(7) and VS(8) of both TA7219P ICs
+- GND → GND(1) of both ICs
+- `GPIO5` (BCM, physical 29) → left IC `IN1(5)`
+- `GPIO6` (BCM, physical 31) → left IC `IN2(6)`
+- `GPIO16` (BCM, physical 36) → right IC `IN1(5)`
+- `GPIO26` (BCM, physical 37) → right IC `IN2(6)`
+
+TA7219P pins (same for left/right)
+
+| Pin | Role  | Connection |
+|-----|-------|------------|
+| 1   | GND   | Raspberry Pi GND |
+| 2   | OUT1  | Motor terminal A |
+| 3   | NC    | Unused |
+| 4   | Vref  | Via 3k–10kΩ to VS(8) (recommended) |
+| 5   | IN1   | GPIO (see above) |
+| 6   | IN2   | GPIO (see above) |
+| 7   | VCC   | Raspberry Pi 5V |
+| 8   | VS    | Motor supply (5V when using Pi supply; avoid for non-experimental setups) |
+| 9   | NC    | Unused |
+| 10  | OUT2  | Motor terminal B |
+
+Motor wiring
+
+- Left motor: connect to left IC `OUT1(2)` and `OUT2(10)`
+- Right motor: connect to right IC `OUT1(2)` and `OUT2(10)`
+- If rotation is reversed, swap `OUT1`/`OUT2` or set `DIR_L`/`DIR_R` to `-1` in software.
+
+Text wiring diagram (summary)
+
+```
+				 Raspberry Pi 3B/3B+ (BCM)
+		 5V ─────────┬─────────────┬──→ VCC(7) [Left IC]
+									│             └──→ VS(8)  [Left IC]
+									│
+									│             ┌──→ VCC(7) [Right IC]
+									└─────────────┴──→ VS(8)  [Right IC]
+
+		GND ─────────────→ GND(1) [Left IC] & GND(1) [Right IC] (shared)
+
+ GPIO5(29) ─────────→ IN1(5) [Left IC]
+ GPIO6(31) ─────────→ IN2(6) [Left IC]
+
+ GPIO16(36) ────────→ IN1(5) [Right IC]
+ GPIO26(37) ────────→ IN2(6) [Right IC]
+
+ [Left IC] OUT1(2) ──┐
+											├── Left motor ── [Left IC] OUT2(10)
+
+ [Right IC] OUT1(2) ──┐
+											├── Right motor ── [Right IC] OUT2(10)
+
+ Vref(4) [each IC] ──(3k–10kΩ)──→ VS(8)  # If absent, direct connection is a last resort (risk: instability/heating)
+```
+
+Overview of scripts (comparison)
+-------------------------------
+
+| File         | Input method     | Behavior summary                                 | Typical use |
+|--------------|------------------|--------------------------------------------------|-------------|
+| `test.py`    | Terminal WASD    | Short fixed pulse while pressed → immediate stop | Fine adjustments/single taps |
+| `test2.py`   | Terminal WASD    | Ramp (slew) to `TARGET` and hold → then stop     | Avoid aggressive starts |
+| `test3.py`   | Terminal WASD    | While pressed, hold constant speed with first-order lag | Intuitive driving |
+| `webcars.py` | Browser (WASD/buttons) | Server-side hold control + telemetry          | Remote control via browser |
+
+- `test.py` (wasd_drive_fixed)
+	- Behavior: WASD keys produce a short fixed pulse (`PULSE` seconds), then stop.
+	- Parameters: `DUTY`, `PULSE`, `PWM_FREQ`.
+	- Dependencies: standard library + `RPi.GPIO`.
+
+- `test2.py` (wasd_ramp)
+	- Behavior: key press ramps to `TARGET` over `RAMP_TIME`, holds for `HOLD_TIME`, then stops.
+	- Parameters: `TARGET`, `RAMP_TIME`, `HOLD_TIME`, `PWM_FREQ`.
+
+- `test3.py` (wasd_hold_constant)
+	- Behavior: While pressed, the output follows `TARGET` with first-order lag (`ACC_UP`/`ACC_DOWN`). If no input for some time, it stops (`IDLE_STOP`).
+	- Parameters: `TARGET`, `ACC_UP`, `ACC_DOWN`, `IDLE_STOP`, `DT`.
+	- Uses non-blocking terminal input (`select`).
+
+- `webcars.py` (Web UI + server hold control)
+	- Behavior: Provides a Flask + Socket.IO web interface; server implements hold control logic (similar to `wasd_hold_constant`) and sends telemetry (CPU temp, voltages via `vcgencmd`).
+	- Note: Safety handling for browser focus loss and hidden tabs exists.
+
+Notes and cautions
+-----------------
+
+- If a motor runs in the opposite direction, set `DIR_L` and/or `DIR_R` to `-1` to correct polarity.
+- `webcars.py` telemetry uses `/usr/bin/vcgencmd`. If `vcgencmd` is unavailable in your environment, temperature readings will fall back and voltage values may be `None`.
+- Keyboard control scripts (`test.py`, `test2.py`, `test3.py`) change terminal modes while running. They attempt to restore the terminal on exit, but an abnormal termination may leave the terminal in a modified state.
+- For `webcars.py`, open `http://<raspberry-pi-ip>:5000/` in your browser after starting the server.
+
+Quick start
+-----------
+
+1. Install dependencies:
+
+```sh
+pip install RPi.GPIO flask flask-socketio eventlet
+```
+
+2. Try a keyboard-driven script locally:
+
+```sh
+python3 test.py
+# or
+python3 test2.py
+python3 test3.py
+```
+
+3. Use the Web UI:
+
+```sh
+python3 webcars.py
+# then open http://<RPI_IP>:5000/ in your browser
 ```
 

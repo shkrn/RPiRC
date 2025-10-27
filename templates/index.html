@@ -1,0 +1,88 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RPi RC</title>
+<style>
+  body{font-family:sans-serif;margin:1rem}
+  .row{display:flex;gap:.6rem;justify-content:center;margin:.4rem 0}
+  button{font-size:1.2rem;padding:.7rem 1.2rem}
+  .wide{width:8rem}
+  .card{border:1px solid #ccc;border-radius:8px;padding:.8rem;margin:.6rem auto;max-width:560px}
+  .warn{color:#d32f2f;font-weight:bold}
+  .ok{color:#2e7d32;font-weight:bold}
+  .val{font-family:monospace}
+</style>
+<h2>RPi RC</h2>
+
+<div class="card">
+  <h3>コントロール（押している間だけ一定速度ホールド）</h3>
+  <div class="row"><button id="fwd"   class="wide">↑ 前進</button></div>
+  <div class="row">
+    <button id="left"  class="wide">← 左</button>
+    <button id="stop"  class="wide">■ 停止</button>
+    <button id="right" class="wide">右 →</button>
+  </div>
+  <div class="row"><button id="back"  class="wide">↓ 後退</button></div>
+  <p>キーボード: WASD / 矢印、X=停止（フォーカス喪失/非表示でも安全停止）</p>
+</div>
+
+<div class="card">
+  <h3>モニタ</h3>
+  <div>CPU温度: <span id="temp" class="val">--</span> °C</div>
+  <div>コア電圧(参考): <span id="vcore" class="val">--</span> V</div>
+  <div>スロットリング: <span id="throt" class="val">--</span></div>
+  <div>電圧降下(現在): <span id="uvnow" class="val">--</span></div>
+  <div>電圧降下(履歴): <span id="uvhist" class="val">--</span></div>
+  <div>raw: <span id="raw" class="val">--</span></div>
+</div>
+
+<script src="https://cdn.socket.io/4.7.2/socket.io.min.js" crossorigin="anonymous"></script>
+<script>
+  const s = io({transports:["websocket","polling"]});
+
+  // 押している間だけ state:'down' を送り、離したら 'up'
+  function bindHold(id, cmd){
+    const el = document.getElementById(id);
+    const down = e=>{e.preventDefault(); s.emit('cmd',{action:cmd,state:'down'}); };
+    const up   = e=>{e.preventDefault(); s.emit('cmd',{action:cmd,state:'up'});   };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup',   up);
+    el.addEventListener('pointerleave',up);
+    el.addEventListener('pointercancel',up);
+    // iOS予防
+    el.addEventListener('touchstart', e=>{e.preventDefault(); down(e);}, {passive:false});
+    el.addEventListener('touchend',   e=>{e.preventDefault(); up(e);},   {passive:false});
+  }
+  bindHold('fwd','fwd'); bindHold('back','back'); bindHold('left','left'); bindHold('right','right');
+  document.getElementById('stop').onclick = ()=> s.emit('cmd',{action:'stop'});
+
+  // キー操作（auto-repeat抑止 / 押下でdown, 離しでup）
+  const pressed = new Set();
+  const map = { 'w':'fwd','arrowup':'fwd','s':'back','arrowdown':'back','a':'left','arrowleft':'left','d':'right','arrowright':'right' };
+  document.addEventListener('keydown', e=>{
+    const k=(e.key||'').toLowerCase(); if(!map[k]){ if(k==='x'){ s.emit('cmd',{action:'stop'});} return; }
+    e.preventDefault();
+    if(pressed.has(k)) return;
+    pressed.add(k);
+    s.emit('cmd',{action:map[k], state:'down'});
+  });
+  document.addEventListener('keyup', e=>{
+    const k=(e.key||'').toLowerCase(); if(!map[k]) return;
+    e.preventDefault(); pressed.delete(k);
+    s.emit('cmd',{action:map[k], state:'up'});
+  });
+  // フォーカス喪失/非表示で安全停止
+  const sendStopAll = ()=>{ pressed.clear(); s.emit('cmd',{action:'stop'}); };
+  window.addEventListener('blur', sendStopAll);
+  document.addEventListener('visibilitychange', ()=>{ if(document.hidden) sendStopAll(); });
+
+  // テレメトリ
+  const el = id=>document.getElementById(id);
+  s.on('telemetry', t=>{
+    el('temp').textContent  = t.temp_c ?? '--';
+    el('vcore').textContent = t.vcore ?? '--';
+    el('throt').textContent = t.throttle_text ?? 'N/A';
+    el('uvnow').innerHTML   = t.undervolt_now ? '<span class="warn">⚠ YES</span>' : '<span class="ok">OK</span>';
+    el('uvhist').innerHTML  = t.undervolt_hist ? '<span class="warn">⚠ YES</span>' : '<span class="ok">OK</span>';
+    el('raw').textContent   = t.raw ?? 'N/A';
+  });
+</script>
